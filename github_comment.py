@@ -3,9 +3,29 @@ import json
 import re
 from pathlib import Path
 from http.client import HTTPSConnection
+from urllib.parse import quote
 
 
 MARKER = "<!-- codesentinel-ai-review -->"
+
+RULE_NAMES = {
+    "B324": "Weak cryptographic hashing",
+    "B311": "Insecure random number generation",
+    "B105": "Hardcoded password",
+    "B106": "Hardcoded password argument",
+    "B107": "Hardcoded password default",
+    "B310": "Potentially unsafe URL handling",
+    "B404": "Subprocess import",
+    "B603": "Subprocess execution",
+    "B607": "Partial executable path",
+    "B602": "Subprocess with shell enabled"
+}
+
+SEVERITY_ICONS = {
+    "HIGH": "🔴",
+    "MEDIUM": "🟠",
+    "LOW": "🟡"
+}
 
 
 def github_api(method, endpoint, payload=None):
@@ -54,6 +74,204 @@ def github_api(method, endpoint, payload=None):
         connection.close()
 
 
+def safe_text(value):
+    """Escape text before inserting it into Markdown."""
+
+    value = " ".join(str(value).split())
+
+    return re.sub(
+        r"[\\`*_{}\[\]()#+.!|~<>@&]",
+        lambda match: f"&#{ord(match.group())};",
+        value
+    )
+
+
+def format_report(report, repository, head_sha):
+    """Convert scanner output into a readable GitHub report."""
+
+    _, separator, security_section = report.partition(
+        "\nPULL REQUEST SECURITY SUMMARY\n"
+    )
+
+    if not separator:
+        raise ValueError("Security summary not found.")
+
+    security_section, _, ai_section = security_section.partition(
+        "\nAI-POWERED PR RECOMMENDATIONS\n"
+    )
+
+    metrics = {}
+
+    for label in [
+        "Files scanned",
+        "Total findings",
+        "High",
+        "Medium",
+        "Low"
+    ]:
+        match = re.search(
+            rf"^{re.escape(label)}: (\d+)$",
+            security_section,
+            re.MULTILINE
+        )
+
+        if not match:
+            raise ValueError("Incomplete security report.")
+
+        metrics[label] = int(match.group(1))
+
+    findings = re.findall(
+        r"^\[(HIGH|MEDIUM|LOW)\] "
+        r"(B\d+) - (.+):(\d+)$",
+        security_section,
+        re.MULTILINE
+    )
+
+    if len(findings) != metrics["Total findings"]:
+        raise ValueError("Security finding count mismatch.")
+
+    if metrics["High"] > 0:
+        status = "🔴 High severity findings detected"
+    elif metrics["Medium"] > 0:
+        status = "🟠 Medium severity findings detected"
+    elif metrics["Low"] > 0:
+        status = "🟡 Low severity findings detected"
+    else:
+        status = "🟢 No Bandit findings detected"
+
+    lines = [
+        MARKER,
+        "## 🛡️ CodeSentinel AI - Security Review",
+        "",
+        f"**Review status:** {status}",
+        "",
+        f"**Reviewed commit:** `{head_sha[:12]}`",
+        "",
+        "### 📊 Security Summary",
+        "",
+        "| Metric | Result |",
+        "|---|---:|",
+        f"| Files scanned | {metrics['Files scanned']} |",
+        f"| Total findings | {metrics['Total findings']} |",
+        f"| 🔴 High | {metrics['High']} |",
+        f"| 🟠 Medium | {metrics['Medium']} |",
+        f"| 🟡 Low | {metrics['Low']} |",
+        "",
+        "### 🔍 Security Findings",
+        ""
+    ]
+
+    if findings:
+        lines.extend([
+            "| Severity | Rule | Description | Location |",
+            "|---|---|---|---|"
+        ])
+
+        for severity, rule, filename, line in findings[:50]:
+            icon = SEVERITY_ICONS[severity]
+
+            description = RULE_NAMES.get(
+                rule,
+                "Potential security issue"
+            )
+
+            source_url = (
+                f"https://github.com/{repository}/blob/"
+                f"{head_sha}/{quote(filename, safe='/')}"
+                f"#L{line}"
+            )
+
+            location = (
+                f"[{safe_text(filename)}:{line}]"
+                f"({source_url})"
+            )
+
+            lines.append(
+                f"| {icon} {severity.title()} "
+                f"| {rule} "
+                f"| {description} "
+                f"| {location} |"
+            )
+
+        if len(findings) > 50:
+            lines.append("")
+            lines.append(
+                "Additional findings are available "
+                "in the workflow logs."
+            )
+
+    else:
+        lines.append(
+            "✅ No potential security issues "
+            "were identified by Bandit."
+        )
+
+    lines.extend([
+        "",
+        "### 🤖 AI-Powered Recommendations",
+        ""
+    ])
+
+    ai_match = re.search(
+        r"^AI Summary:\s*\n(.*?)"
+        r"^Recommendations:\s*\n(.*?)"
+        r"(?=^Pull request analysis completed\.|\Z)",
+        ai_section,
+        re.MULTILINE | re.DOTALL
+    )
+
+    if ai_match:
+        summary = ai_match.group(1).strip()
+
+        recommendations = re.findall(
+            r"^\d+\.\s+(.+)$",
+            ai_match.group(2),
+            re.MULTILINE
+        )
+
+        lines.extend([
+            "**AI Summary**",
+            "",
+            safe_text(summary[:1500]),
+            "",
+            "**Recommended Actions**",
+            ""
+        ])
+
+        for number, recommendation in enumerate(
+            recommendations[:10],
+            start=1
+        ):
+            lines.append(
+                f"{number}. "
+                f"{safe_text(recommendation[:800])}"
+            )
+
+    elif not findings:
+        lines.append(
+            "AI analysis was not required because "
+            "no Bandit findings were detected."
+        )
+
+    else:
+        lines.append(
+            "AI recommendations are currently unavailable. "
+            "Please review the static security findings."
+        )
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "**Powered by:** Bandit · Google Gemini · GitHub Actions",
+        "",
+        "*Automatically generated by CodeSentinel AI. "
+        "Findings and AI recommendations require human verification.*"
+    ])
+
+    return "\n".join(lines)
+
+
 def publish_review():
     """Create or update a pull request security report."""
 
@@ -80,23 +298,12 @@ def publish_review():
 
     report = Path("ai-report.txt").read_text(
         encoding="utf-8"
-    )[:16000]
-
-    longest = max(
-        (len(run) for run in re.findall(r"`+", report)),
-        default=0
     )
 
-    fence = "`" * max(3, longest + 1)
-
-    body = (
-        f"{MARKER}\n"
-        "## CodeSentinel AI - Security Review\n\n"
-        f"Reviewed commit: `{head_sha}`\n\n"
-        f"{fence}text\n{report}\n{fence}\n\n"
-        "---\n"
-        "Automatically generated by CodeSentinel AI. "
-        "Findings require human verification."
+    body = format_report(
+        report,
+        repository,
+        head_sha
     )
 
     comments_endpoint = (
