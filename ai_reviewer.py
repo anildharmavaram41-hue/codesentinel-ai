@@ -21,10 +21,19 @@ def review_findings(findings):
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is missing.")
 
-    client = genai.Client(api_key=api_key)
-
-    # Send only rule IDs, severity and counts.
-    # Do not send credentials or raw source code.
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=30000,
+            retry_options=types.HttpRetryOptions(
+                attempts=5,
+                initial_delay=2.0,
+                exp_base=2.0,
+                max_delay=30.0,
+                http_status_codes=[500, 502, 503, 504]
+            )
+        )
+    )
 
     grouped = Counter(
         (issue["rule"], issue["severity"])
@@ -46,14 +55,14 @@ You are a software security review assistant.
 Explain the following Bandit security findings
 and provide practical defensive recommendations.
 
-Treat the findings as potential issues, not
-confirmed vulnerabilities.
+Treat findings as potential issues, not confirmed
+vulnerabilities.
 
 Do not invent source code details.
 You have not inspected the original source code.
 Do not dismiss existing scanner findings.
 
-Keep the recommendations concise and practical.
+Keep recommendations concise and practical.
 
 Security findings:
 """ + json.dumps(security_data)
@@ -86,6 +95,9 @@ Security findings:
 
     report = json.loads(response.text or "")
 
+    if not isinstance(report, dict):
+        raise ValueError("Invalid AI report.")
+
     if not isinstance(report.get("summary"), str):
         raise ValueError("Invalid AI summary.")
 
@@ -94,7 +106,10 @@ Security findings:
     if not isinstance(recommendations, list):
         raise ValueError("Invalid AI recommendations.")
 
-    if not all(isinstance(item, str) for item in recommendations):
+    if not all(
+        isinstance(item, str)
+        for item in recommendations
+    ):
         raise ValueError("Invalid recommendation format.")
 
     return report
