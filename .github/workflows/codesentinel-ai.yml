@@ -1,0 +1,70 @@
+name: CodeSentinel Automated AI Review
+
+on:
+  workflow_run:
+    workflows: ["CodeSentinel AI Security Review"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  ai-review:
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.actor.login == github.repository_owner &&
+      github.event.workflow_run.pull_requests[0].base.ref == 'main'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    environment: codesentinel-ai
+
+    steps:
+      - name: Checkout trusted main code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Fetch pull request changes
+        env:
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+
+      - name: Run AI-powered security review
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BASE_SHA: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "Gemini API key is not configured."
+            exit 1
+          fi
+
+          python pr_review.py "$BASE_SHA" "$HEAD_SHA" --ai | tee ai-report.txt
+
+          echo "## CodeSentinel AI Review" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          cat ai-report.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          if grep -q '^AI review temporarily unavailable' ai-report.txt; then
+            exit 1
+          fi
