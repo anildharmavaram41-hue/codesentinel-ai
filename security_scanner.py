@@ -2,12 +2,25 @@ import json
 import subprocess
 import sys
 import tempfile
+
 from pathlib import Path
+from secret_scanner import detect_and_redact
 
 
 def scan_python_source(filename, source):
-    """Scan a Python source snapshot using Bandit."""
+    """Scan Python source for security issues and secrets."""
 
+    findings = []
+
+    # Run secret detection.
+    secret_findings, _ = detect_and_redact(
+        filename,
+        source
+    )
+
+    findings.extend(secret_findings)
+
+    # Run Bandit security analysis.
     with tempfile.TemporaryDirectory() as directory:
         source_file = Path(directory) / "source.py"
         source_file.write_bytes(source)
@@ -36,10 +49,10 @@ def scan_python_source(filename, source):
         if report.get("errors"):
             raise RuntimeError("Bandit reported scanning errors.")
 
-        findings = []
+        bandit_findings = []
 
         for issue in report["results"]:
-            findings.append({
+            bandit_findings.append({
                 "file": filename,
                 "line": issue["line_number"],
                 "severity": issue["issue_severity"],
@@ -48,7 +61,9 @@ def scan_python_source(filename, source):
                 "issue": issue["test_name"]
             })
 
-        if result.returncode == 1 and not findings:
+        if result.returncode == 1 and not bandit_findings:
             raise RuntimeError("Bandit did not complete successfully.")
 
-        return findings
+        findings.extend(bandit_findings)
+
+    return findings
