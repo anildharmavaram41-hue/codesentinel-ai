@@ -13,8 +13,64 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 MODEL_NAME = "gemini-3.5-flash-lite"
 
 
+SECRET_RULE_DESCRIPTIONS = {
+    "S101": "Potential GitHub access token",
+    "S102": "Potential AWS access key identifier",
+    "S103": "Potential Google API key",
+    "S104": "Potential hardcoded credential",
+    "S105": "Potential Slack access token",
+    "S106": "Potential private key"
+}
+
+
+def build_security_data(findings):
+    """Build grounded security metadata for AI analysis."""
+
+    grouped = Counter()
+
+    for issue in findings:
+        rule = issue["rule"]
+        severity = issue["severity"]
+
+        if rule.startswith("S"):
+            scanner = "CodeSentinel Secret Scanner"
+
+            description = SECRET_RULE_DESCRIPTIONS.get(
+                rule,
+                "Potential credential exposure"
+            )
+
+        else:
+            scanner = "Bandit"
+
+            description = issue["issue"].replace(
+                "_",
+                " "
+            )
+
+        grouped[
+            (rule, severity, scanner, description)
+        ] += 1
+
+    return [
+        {
+            "rule": rule,
+            "scanner": scanner,
+            "description": description,
+            "severity": severity,
+            "count": count
+        }
+        for (
+            rule,
+            severity,
+            scanner,
+            description
+        ), count in grouped.items()
+    ]
+
+
 def review_findings(findings):
-    """Generate AI recommendations from security findings."""
+    """Generate grounded AI security recommendations."""
 
     api_key = os.getenv("GEMINI_API_KEY")
 
@@ -35,34 +91,52 @@ def review_findings(findings):
         )
     )
 
-    grouped = Counter(
-        (issue["rule"], issue["severity"])
-        for issue in findings
-    )
-
-    security_data = [
-        {
-            "rule": rule,
-            "severity": severity,
-            "count": count
-        }
-        for (rule, severity), count in grouped.items()
-    ]
+    security_data = build_security_data(findings)
 
     prompt = """
-You are a software security review assistant.
+You are the CodeSentinel AI software security reviewer.
 
-Explain the following Bandit security findings
-and provide practical defensive recommendations.
+Analyze the supplied scanner metadata and provide
+accurate, concise and practical defensive recommendations.
 
-Treat findings as potential issues, not confirmed
-vulnerabilities.
+RULE INTERPRETATION:
 
-Do not invent source code details.
-You have not inspected the original source code.
-Do not dismiss existing scanner findings.
+- B-series rules belong to Bandit.
+- S-series rules belong to the CodeSentinel Secret Scanner.
+- Use the supplied description as the authoritative
+  meaning of each rule.
+- Never guess a rule's meaning from its identifier.
+- Never confuse custom CodeSentinel rules with Bandit rules.
 
-Keep recommendations concise and practical.
+IMPORTANT SECURITY RULES:
+
+- Treat findings as potential issues, not confirmed
+  vulnerabilities.
+- Do not invent additional vulnerabilities.
+- Do not invent source code details.
+- You have not inspected the original source code.
+- Do not claim that a credential is valid or active.
+- Do not request or reproduce sensitive credentials.
+- Do not dismiss existing scanner findings.
+- Multiple scanner findings may refer to the same issue.
+- Recommend human verification where appropriate.
+
+SECRET DETECTION:
+
+For potential exposed credentials, recommend verifying
+the alert, removing the credential from source code,
+using secure secret storage, and rotating or revoking
+credentials if exposure is confirmed.
+
+OUTPUT REQUIREMENTS:
+
+- Provide a short security summary.
+- Provide practical recommended actions.
+- Reference relevant rule IDs.
+- Consolidate overlapping recommendations.
+- Do not repeat the same recommendation unnecessarily.
+- Base every recommendation on the supplied metadata.
+- Return only the requested JSON structure.
 
 Security findings:
 """ + json.dumps(security_data)
