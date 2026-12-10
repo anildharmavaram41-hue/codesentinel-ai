@@ -2,31 +2,56 @@ import os
 import json
 import re
 from pathlib import Path
-from urllib.request import Request, urlopen
+from http.client import HTTPSConnection
 
 
 MARKER = "<!-- codesentinel-ai-review -->"
 
 
 def github_api(method, endpoint, payload=None):
-    """Communicate with the GitHub REST API."""
+    """Communicate securely with the GitHub REST API."""
 
     token = os.environ["GITHUB_TOKEN"]
 
-    request = Request(
-        "https://api.github.com" + endpoint,
-        data=json.dumps(payload).encode() if payload else None,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2026-03-10"
-        },
-        method=method
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "X-GitHub-Api-Version": "2026-03-10",
+        "User-Agent": "CodeSentinel-AI"
+    }
+
+    body = (
+        json.dumps(payload)
+        if payload is not None
+        else None
     )
 
-    with urlopen(request, timeout=30) as response:
-        return json.loads(response.read())
+    connection = HTTPSConnection(
+        "api.github.com",
+        timeout=30
+    )
+
+    try:
+        connection.request(
+            method,
+            endpoint,
+            body=body,
+            headers=headers
+        )
+
+        response = connection.getresponse()
+        data = response.read()
+
+        if not 200 <= response.status < 300:
+            raise RuntimeError(
+                f"GitHub API returned HTTP {response.status}"
+            )
+
+        return json.loads(data)
+
+    finally:
+        connection.close()
 
 
 def publish_review():
@@ -47,6 +72,7 @@ def publish_review():
         pr["state"] != "open"
         or pr["head"]["sha"] != head_sha
         or pr["base"]["ref"] != "main"
+        or not pr["head"]["repo"]
         or pr["head"]["repo"]["full_name"] != repository
     ):
         print("Skipping outdated or ineligible review.")
@@ -87,7 +113,8 @@ def publish_review():
 
         for comment in comments:
             if (
-                comment["user"]["login"] == "github-actions[bot]"
+                comment["user"]["login"]
+                == "github-actions[bot]"
                 and (comment["body"] or "").startswith(MARKER)
             ):
                 github_api(
